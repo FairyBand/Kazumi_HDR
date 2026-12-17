@@ -17,11 +17,9 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <functional>
 #include <future>
 #include <memory>
-#include <thread>
 
 #include <Windows.h>
 #include <flutter/method_channel.h>
@@ -107,15 +105,7 @@ private:
 
   void DrainHdrRender();
 
-  void ScheduleHdrResize();
-
-  void DrainHdrResize();
-
-  void StartHdrResizeScheduler();
-
-  void QueueHdrBackingResize();
-
-  void StopHdrResizeScheduler();
+  void ResizeHdrForFrame();
 
   void Render();
 
@@ -165,14 +155,8 @@ private:
   std::atomic_bool destroyed_{false};
   std::atomic_bool hdr_render_dirty_{false};
   std::atomic_bool hdr_render_scheduled_{false};
-  std::atomic_bool hdr_resize_scheduled_{false};
   std::mutex hdr_rect_mutex_ = std::mutex();
-  uint64_t hdr_rect_generation_ = 0;
-  std::mutex hdr_resize_timer_mutex_ = std::mutex();
-  std::condition_variable hdr_resize_timer_condition_;
-  std::thread hdr_resize_timer_thread_;
-  bool hdr_resize_timer_stop_ = false;
-  bool hdr_resize_timer_pending_ = false;
+  bool hdr_resize_pending_ = false;
   std::chrono::steady_clock::time_point hdr_resize_deadline_;
 
   std::mutex textures_mutex_ = std::mutex();

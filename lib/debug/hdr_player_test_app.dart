@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:window_manager/window_manager.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -50,6 +52,18 @@ class _HdrPlayerTestAppState extends State<HdrPlayerTestApp> {
     await native.setProperty('inverse-tone-mapping', 'yes');
     await native.setProperty('hdr-compute-peak', 'no');
     await _player.open(Media(widget.path), play: true);
+    if (Platform.environment['KAZUMI_HDR_FULLSCREEN_TEST'] == '1') {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!mounted) return;
+      await _player.pause();
+      await windowManager.setFullScreen(true);
+      await Future<void>.delayed(const Duration(seconds: 12));
+      if (!mounted) return;
+      await windowManager.setFullScreen(false);
+      await _player.play();
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (mounted) await windowManager.setFullScreen(true);
+    }
   }
 
   @override
@@ -68,44 +82,50 @@ class _HdrPlayerTestAppState extends State<HdrPlayerTestApp> {
       ),
       home: Scaffold(
         backgroundColor: Colors.transparent,
-        body: SafeArea(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: HdrViewport(
-                  fit: BoxFit.contain,
-                  onLayout: (layout, _) async {
-                    final handle = await _player.handle;
-                    if (!mounted) return;
-                    await const MethodChannel(
-                      'com.alexmercerind/media_kit_video',
-                    ).invokeMethod<void>(
-                      'VideoOutputManager.SetNativeRect',
-                      layout.arguments(handle),
-                    );
-                  },
-                  child: Video(
-                    controller: _controller,
-                    controls: NoVideoControls,
-                    fill: Colors.transparent,
+        body: ColoredBox(
+          color: Colors.black,
+          child: SafeArea(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: HdrViewport(
+                    fit: BoxFit.contain,
+                    onLayout: (layout, _) async {
+                      final handle = await _player.handle;
+                      if (!mounted) return;
+                      await const MethodChannel(
+                        'com.alexmercerind/media_kit_video',
+                      ).invokeMethod<void>(
+                        'VideoOutputManager.SetNativeRect',
+                        layout.arguments(handle),
+                      );
+                    },
+                    child: Video(
+                      controller: _controller,
+                      controls: NoVideoControls,
+                      fill: Colors.transparent,
+                    ),
                   ),
                 ),
-              ),
-              const Positioned(
-                left: 24,
-                top: 24,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Color(0xB0000000),
-                    borderRadius: BorderRadius.all(Radius.circular(8)),
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    child: Text('Flutter UI over embedded mpv HDR'),
+                const Positioned(
+                  left: 24,
+                  top: 24,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xB0000000),
+                      borderRadius: BorderRadius.all(Radius.circular(8)),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Text('Flutter UI over embedded mpv HDR'),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

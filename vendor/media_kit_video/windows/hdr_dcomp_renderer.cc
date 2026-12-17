@@ -197,7 +197,8 @@ bool HdrDcompRenderer::Resize(int32_t width, int32_t height) {
   // Release them only after the last CopyResource has completed, before the
   // producer recreates its mailbox slots.
   consumer_textures_.clear();
-  composition_context_->ClearState();
+  // Direct mode shares this context with mpv, which caches its pipeline state.
+  if (!direct_) composition_context_->ClearState();
   composition_context_->Flush();
   HRESULT result = composition_swap_chain_->ResizeBuffers(
       0, static_cast<UINT>(width), static_cast<UINT>(height),

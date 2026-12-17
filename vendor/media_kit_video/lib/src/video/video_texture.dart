@@ -391,6 +391,11 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
                                 return ValueListenableBuilder<Rect?>(
                                   valueListenable: notifier.rect,
                                   builder: (context, rect, _) {
+                                    // DComp owns the video plane. Its 1x1 registration
+                                    // texture must never be scaled into the UI.
+                                    if (notifier.configuration.windowsNativeWindow) {
+                                      return const SizedBox.shrink();
+                                    }
                                     if (id != null &&
                                         rect != null &&
                                         _visible) {

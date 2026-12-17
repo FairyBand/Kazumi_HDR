@@ -150,7 +150,6 @@ VideoOutput::~VideoOutput() {
                        "destroy.begin handle=" + std::to_string(log_handle) +
                            " hdr=" + (hdr_dcomp_renderer_ ? "1" : "0"));
   destroyed_ = true;
-  StopHdrResizeScheduler();
   if (hdr_dcomp_renderer_) {
     DetachHdrCompositionLayer();
     kazumi::LifecycleLog("video_output", "destroy.hdr_detached handle=" +
@@ -264,7 +263,6 @@ void VideoOutput::CreateHdrCompositionOutput() {
           reinterpret_cast<VideoOutput *>(context)->NotifyRender();
         },
         this);
-    StartHdrResizeScheduler();
     if (native_window_rect_valid_) {
       AttachHdrCompositionLayer();
     }
@@ -365,10 +363,7 @@ void VideoOutput::CreatePlaceholderTexture() {
   if (pixel_buffer_ == nullptr) {
     pixel_buffer_ = std::make_unique<uint8_t[]>(4);
   }
-  pixel_buffer_[0] = 1;
-  pixel_buffer_[1] = 2;
-  pixel_buffer_[2] = 3;
-  pixel_buffer_[3] = 0;
+  std::fill_n(pixel_buffer_.get(), 4, uint8_t{0});
 
   auto pixel_buffer_texture = std::make_unique<FlutterDesktopPixelBuffer>();
   pixel_buffer_texture->buffer = pixel_buffer_.get();
@@ -427,6 +422,9 @@ void VideoOutput::DrainHdrRender() {
 void VideoOutput::Render() {
   if (texture_id_) {
     if (hdr_dcomp_renderer_ != nullptr && render_context_ != nullptr) {
+      if (mpv_render_context_update(render_context_) & MPV_RENDER_UPDATE_FRAME) {
+        ResizeHdrForFrame();
+      }
       const int render_result =
           mpv_render_context_render(render_context_, nullptr);
       if (render_result < 0) {
@@ -547,7 +545,11 @@ void VideoOutput::SetNativeWindowRect(int64_t left, int64_t top, int64_t width,
       native_window_clip_top_ = clip_top;
       native_window_clip_bottom_ = clip_bottom;
       native_window_rect_valid_ = true;
-      if (resized) ++hdr_rect_generation_;
+      if (resized) {
+        hdr_resize_pending_ = true;
+        hdr_resize_deadline_ =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+      }
     }
   }
   if (!changed)
@@ -557,106 +559,34 @@ void VideoOutput::SetNativeWindowRect(int64_t left, int64_t top, int64_t width,
     // render targets is deliberately delayed until resize events settle, so
     // interactive window changes keep presenting video frames.
     AttachHdrCompositionLayer();
-    if (resized) QueueHdrBackingResize();
     return;
   }
   SyncNativeWindowRect();
 }
 
-void VideoOutput::StartHdrResizeScheduler() {
-  std::lock_guard<std::mutex> lock(hdr_resize_timer_mutex_);
-  if (hdr_resize_timer_thread_.joinable())
-    return;
-  hdr_resize_timer_stop_ = false;
-  hdr_resize_timer_thread_ = std::thread([this]() {
-    std::unique_lock<std::mutex> timer_lock(hdr_resize_timer_mutex_);
-    while (!hdr_resize_timer_stop_) {
-      hdr_resize_timer_condition_.wait(timer_lock, [this]() {
-        return hdr_resize_timer_stop_ || hdr_resize_timer_pending_;
-      });
-      if (hdr_resize_timer_stop_)
-        break;
-
-      const auto deadline = hdr_resize_deadline_;
-      if (hdr_resize_timer_condition_.wait_until(
-              timer_lock, deadline, [this, deadline]() {
-                return hdr_resize_timer_stop_ ||
-                       hdr_resize_deadline_ != deadline;
-              })) {
-        continue;
-      }
-      hdr_resize_timer_pending_ = false;
-      timer_lock.unlock();
-      if (!destroyed_.load()) {
-        ScheduleHdrResize();
-      }
-      timer_lock.lock();
-    }
-  });
-}
-
-void VideoOutput::QueueHdrBackingResize() {
+// ResizeBuffers discards the last presented frame. Let DComp scale it
+// while paused and resize on the render worker when mpv has a new frame.
+void VideoOutput::ResizeHdrForFrame() {
+  int32_t width, height;
   {
-    std::lock_guard<std::mutex> lock(hdr_resize_timer_mutex_);
-    if (hdr_resize_timer_stop_ || !hdr_resize_timer_thread_.joinable())
+    std::lock_guard<std::mutex> lock(hdr_rect_mutex_);
+    if (!hdr_resize_pending_ ||
+        std::chrono::steady_clock::now() < hdr_resize_deadline_) {
       return;
-    hdr_resize_timer_pending_ = true;
-    hdr_resize_deadline_ =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-  }
-  hdr_resize_timer_condition_.notify_one();
-}
-
-void VideoOutput::StopHdrResizeScheduler() {
-  {
-    std::lock_guard<std::mutex> lock(hdr_resize_timer_mutex_);
-    hdr_resize_timer_stop_ = true;
-    hdr_resize_timer_pending_ = false;
-  }
-  hdr_resize_timer_condition_.notify_one();
-  if (hdr_resize_timer_thread_.joinable()) {
-    hdr_resize_timer_thread_.join();
-  }
-}
-
-void VideoOutput::ScheduleHdrResize() {
-  bool expected = false;
-  if (hdr_resize_scheduled_.compare_exchange_strong(expected, true)) {
-    thread_pool_ref_->Post(std::bind(&VideoOutput::DrainHdrResize, this));
-  }
-}
-
-void VideoOutput::DrainHdrResize() {
-  int64_t width = 1;
-  int64_t height = 1;
-  uint64_t generation = 0;
-  {
-    std::lock_guard<std::mutex> lock(hdr_rect_mutex_);
-    width = native_window_width_;
-    height = native_window_height_;
-    generation = hdr_rect_generation_;
-  }
-  if (!destroyed_.load() && hdr_dcomp_renderer_) {
-    if (hdr_dcomp_renderer_->Resize(static_cast<int32_t>(width),
-                                    static_cast<int32_t>(height))) {
-      AttachHdrCompositionLayer();
-      // ResizeBuffers discards the paused frame. Redraw even if the decoder
-      // does not send a new frame until playback resumes.
-      NotifyRender();
     }
+    width = static_cast<int32_t>(native_window_width_);
+    height = static_cast<int32_t>(native_window_height_);
+    hdr_resize_pending_ = false;
   }
-  hdr_resize_scheduled_.store(false);
-
-  bool changed = false;
-  {
+  if (hdr_dcomp_renderer_->Resize(width, height)) {
+    AttachHdrCompositionLayer();
+  } else {
     std::lock_guard<std::mutex> lock(hdr_rect_mutex_);
-    changed = generation != hdr_rect_generation_;
-  }
-  if (changed && !destroyed_.load()) {
-    QueueHdrBackingResize();
+    hdr_resize_pending_ = true;
+    hdr_resize_deadline_ =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
   }
 }
-
 void VideoOutput::ApplyNativeRtxHdrFilter() {
   if (!configuration_.windows_native_window || !native_window_ || !handle_) {
     return;
