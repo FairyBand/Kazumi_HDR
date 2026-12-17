@@ -1,13 +1,14 @@
+import 'dart:io';
+
 enum SuperResolutionMode {
   off(
     storageValue: 1,
     label: '关闭',
-    description: '默认禁用超分辨率',
   ),
   efficiency(
     storageValue: 2,
     label: '效率档',
-    description: '默认启用基于Anime4K的超分辨率 (效率优先)',
+    description: 'Anime4K S/M 模型，开销较低',
   ),
   quality(
     storageValue: 3,
@@ -33,6 +34,43 @@ enum SuperResolutionMode {
   const SuperResolutionMode({
     required this.storageValue,
     required this.label,
+    this.description,
+  });
+
+  final int storageValue;
+  final String label;
+  final String? description;
+
+  bool get isHdr => switch (this) {
+    mpvHdr || mpvHdrEfficiency || mpvHdrQuality => true,
+    _ => false,
+  };
+
+  bool get supported => !isHdr || Platform.isWindows || Platform.isAndroid;
+
+  static SuperResolutionMode fromStorageValue(int value) {
+    return SuperResolutionMode.values.firstWhere(
+      (mode) => mode.storageValue == value,
+      orElse: () => SuperResolutionMode.off,
+    );
+  }
+}
+
+enum SuperResolutionShader {
+  fragment(
+    storageValue: 1,
+    label: '片段着色器',
+    description: 'Anime4K 原版，兼容性最好',
+  ),
+  compute(
+    storageValue: 2,
+    label: '计算着色器',
+    description: '画面与原版一致，通常更快',
+  );
+
+  const SuperResolutionShader({
+    required this.storageValue,
+    required this.label,
     required this.description,
   });
 
@@ -40,10 +78,17 @@ enum SuperResolutionMode {
   final String label;
   final String description;
 
-  static SuperResolutionMode fromStorageValue(int value) {
-    return SuperResolutionMode.values.firstWhere(
-      (mode) => mode.storageValue == value,
-      orElse: () => SuperResolutionMode.off,
+  /// Compute variants are offered on Windows, Linux, and Android.
+  static bool get selectable =>
+      Platform.isWindows || Platform.isLinux || Platform.isAndroid;
+
+  static SuperResolutionShader fromStorageValue(int value) {
+    if (!selectable) {
+      return SuperResolutionShader.fragment;
+    }
+    return SuperResolutionShader.values.firstWhere(
+      (shader) => shader.storageValue == value,
+      orElse: () => SuperResolutionShader.fragment,
     );
   }
 }

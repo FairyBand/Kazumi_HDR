@@ -14,27 +14,35 @@ const String customAppFontFamily = "MI_Sans_Regular";
 
 /// Opts into the newer Material progress indicator appearance while Flutter
 /// still exposes the compatibility flag.
-/// ignore: deprecated_member_use
 const ProgressIndicatorThemeData progressIndicatorTheme2024 =
+    // ignore: deprecated_member_use
     ProgressIndicatorThemeData(year2023: false);
 
 /// Opts into the newer Material slider appearance while Flutter still exposes
 /// the compatibility flag.
-/// ignore: deprecated_member_use
 const SliderThemeData sliderTheme2024 = SliderThemeData(
+  // ignore: deprecated_member_use
   year2023: false,
   showValueIndicator: ShowValueIndicator.onDrag,
 );
 
-/// Flutter-managed platform transitions. Route-level Modular transitions should
-/// avoid overriding these unless the native page transition is intentionally bypassed.
-const PageTransitionsTheme pageTransitionsTheme2024 = PageTransitionsTheme(
+const _pageTransitionBuilders = <TargetPlatform, PageTransitionsBuilder>{
+  TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+  TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+  TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+  TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+  TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+};
+
+const PageTransitionsTheme pageTransitionsTheme2024 =
+    PageTransitionsTheme(builders: _pageTransitionBuilders);
+
+// Applied only to the settings navigator; fullscreen routes use the app theme.
+final PageTransitionsTheme settingsPageTransitionsTheme = PageTransitionsTheme(
   builders: {
-    TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-    TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-    TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
-    TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-    TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+    ..._pageTransitionBuilders,
+    TargetPlatform.linux: const FadeForwardsPageTransitionsBuilder(),
+    TargetPlatform.windows: const FadeForwardsPageTransitionsBuilder(),
   },
 );
 
@@ -79,7 +87,7 @@ const List<String> acceptLanguageList = [
 /// Bangumi API 文档要求的UA格式
 Map<String, String> bangumiHTTPHeader = {
   'user-agent':
-      'Predidit/Kazumi/${ApiEndpoints.version} (Android) (https://github.com/Predidit/Kazumi)',
+      'FairyBand/Kazumi_HDR/${ApiEndpoints.version} (Android) (https://github.com/FairyBand/Kazumi_HDR)',
   'referer': '',
   'content-type': 'application/json'
 };
@@ -125,10 +133,6 @@ const Map<String, String> androidVideoRenderersList = {
 const List<String> mpvAnime4KShaders = [
   'Anime4K_Clamp_Highlights.glsl',
   'Anime4K_Restore_CNN_VL.glsl',
-  'Anime4K_Upscale_CNN_x2_VL.glsl',
-  'Anime4K_AutoDownscalePre_x2.glsl',
-  'Anime4K_AutoDownscalePre_x4.glsl',
-  'Anime4K_Upscale_CNN_x2_M.glsl'
 ];
 
 /// 超分辨率滤镜 (轻量)
@@ -136,10 +140,28 @@ const List<String> mpvAnime4KShadersLite = [
   'Anime4K_Clamp_Highlights.glsl',
   'Anime4K_Restore_CNN_M.glsl',
   'Anime4K_Restore_CNN_S.glsl',
-  'Anime4K_Upscale_CNN_x2_M.glsl',
-  'Anime4K_AutoDownscalePre_x2.glsl',
-  'Anime4K_AutoDownscalePre_x4.glsl',
-  'Anime4K_Upscale_CNN_x2_S.glsl'
+];
+
+const List<String> mpvAnime4KShadersCompute = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_VL_Compute.glsl',
+];
+
+const List<String> mpvAnime4KShadersLiteCompute = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_M_Compute.glsl',
+  'Anime4K_Restore_CNN_S_Compute.glsl',
+];
+
+const List<String> mpvAnime4KShadersComputeMobile = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_VL_Compute_Mobile.glsl',
+];
+
+const List<String> mpvAnime4KShadersLiteComputeMobile = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_M_Compute_Mobile.glsl',
+  'Anime4K_Restore_CNN_S_Compute_Mobile.glsl',
 ];
 
 const String mpvHdrItmShader = 'transition_aware_color_luma_remap.glsl';

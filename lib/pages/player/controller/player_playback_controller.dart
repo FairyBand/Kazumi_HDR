@@ -1,5 +1,6 @@
 // ignore_for_file: library_private_types_in_public_api
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -13,8 +14,10 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/network/proxy_utils.dart';
 import 'package:kazumi/services/network/system_proxy_service.dart';
 import 'package:kazumi/services/player/playback_cache_policy.dart';
-import 'package:kazumi/services/player/player_screenshot_service.dart';
+import 'package:kazumi/services/player/player_error_mapper.dart';
 import 'package:kazumi/services/storage/storage.dart';
+import 'package:kazumi/services/video_source/video_source_format.dart';
+import 'package:kazumi/utils/async_serial_queue.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:mobx/mobx.dart';
@@ -65,8 +68,6 @@ abstract class _PlayerPlaybackController with Store {
   final PlayerDebugController debug;
   final String Function() videoUrl;
   final bool Function() isLocalPlayback;
-  final PlayerScreenshotService screenshotService =
-      const PlayerScreenshotService();
   late final PlaybackCachePolicy cachePolicy = PlaybackCachePolicy(
     isLocalPlayback: isLocalPlayback,
     currentPlayer: () => mediaPlayer,
@@ -77,6 +78,15 @@ abstract class _PlayerPlaybackController with Store {
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
+
+  final StreamController<Duration> _positions =
+      StreamController<Duration>.broadcast();
+
+  // Positions of whichever player is current.
+  Stream<Duration> get positionStream => _positions.stream;
+
+  final AsyncSerialQueue _prefetchWrites = AsyncSerialQueue();
+  bool _prefetchSuspendWanted = false;
 
   bool hAenable = true;
   late String hardwareDecoder;
@@ -231,6 +241,40 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
+  /// Android blocks network access for backgrounded apps; a prefetching
+  /// demuxer then burns through ffmpeg's reconnect/segment retries and marks
+  /// the stream EOF, leaving playback permanently stuck once foregrounded.
+  /// Suspending zeroes the readahead window so no new requests are issued
+  /// while buffered data stays available; restore values are mpv defaults,
+  /// which media_kit leaves untouched. Writes are serialized and apply the
+  /// latest requested state, so rapid lifecycle flips cannot reorder.
+  Future<void> setPrefetchSuspended(bool suspended) async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    _prefetchSuspendWanted = suspended;
+    await _prefetchWrites.run(() async {
+      final wanted = _prefetchSuspendWanted;
+      final player = mediaPlayer;
+      if (player == null) {
+        return;
+      }
+      try {
+        final pp = player.platform as NativePlayer;
+        await pp.setProperty('cache-secs', wanted ? '0' : '36000');
+        if (!isCurrentPlayer(player)) {
+          return;
+        }
+        await pp.setProperty('demuxer-readahead-secs', wanted ? '0' : '1');
+      } catch (e) {
+        KazumiLogger().w(
+          'PlayerController: failed to ${wanted ? 'suspend' : 'resume'} demuxer prefetch',
+          error: e,
+        );
+      }
+    });
+  }
+
   Future<Player?> createVideoController(
     Map<String, String> httpHeaders,
     bool adBlockerEnabled, {
@@ -238,13 +282,14 @@ abstract class _PlayerPlaybackController with Store {
     int offset = 0,
     SuperResolutionMode? initialSuperResolutionMode,
     bool? playOnOpen,
+    VideoSourceFormat videoSourceFormat = VideoSourceFormat.auto,
   }) async {
     startOffset = offset;
     superResolutionMode = initialSuperResolutionMode ??
         SuperResolutionMode.fromStorageValue(
           GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
         );
-    if (_isMpvHdrMode(superResolutionMode) && !_supportsMpvHdr()) {
+    if (!superResolutionMode.supported) {
       superResolutionMode = SuperResolutionMode.off;
       await GStorage.putSetting(
         SettingsKeys.defaultSuperResolutionMode,
@@ -277,6 +322,11 @@ abstract class _PlayerPlaybackController with Store {
       return null;
     }
     _ownedPlayer = candidate;
+    player.stream.position.listen((position) {
+      if (isCurrentPlayer(player)) {
+        _positions.add(position);
+      }
+    });
     cachePolicy.startWatching();
 
     try {
@@ -356,9 +406,7 @@ abstract class _PlayerPlaybackController with Store {
             GStorage.getSetting(SettingsKeys.androidVideoRenderer);
 
         if (androidVideoRenderer == 'auto') {
-          // Android 14 及以上使用基于 Vulkan 的 MPV GPU-NEXT 视频输出，着色器性能更好
-          // GPU-NEXT 需要 Vulkan 1.2 支持
-          // 避免 Android 13 及以下设备上部分机型 Vulkan 支持不佳导致的黑屏问题
+          // Older Vulkan drivers may render gpu-next as a black screen.
           final int androidSdkVersion =
               await PlatformEnvironmentService.getAndroidSdkVersion();
           if (!isCurrentPlayer(player)) {
@@ -374,7 +422,7 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
-      if (_isMpvHdrMode(superResolutionMode)) {
+      if (superResolutionMode.isHdr) {
         videoRenderer = 'gpu-next';
         hAenable = true;
         hardwareDecoder = Platform.isAndroid ? 'mediacodec' : 'd3d11va';
@@ -395,7 +443,7 @@ abstract class _PlayerPlaybackController with Store {
       videoController ??= VideoController(
         player,
         configuration: VideoControllerConfiguration(
-          vo: Platform.isWindows && _isMpvHdrMode(superResolutionMode)
+          vo: Platform.isWindows && superResolutionMode.isHdr
               ? 'libmpv'
               : videoRenderer,
           enableHardwareAcceleration: hAenable,
@@ -403,9 +451,10 @@ abstract class _PlayerPlaybackController with Store {
           hwdec: hAenable ? hardwareDecoder : 'no',
           androidAttachSurfaceAfterVideoParameters: false,
           androidNativeSurfaceView:
-              Platform.isAndroid && _isMpvHdrMode(superResolutionMode),
+              Platform.isAndroid && superResolutionMode.isHdr,
+          windowsHdrPeak: _configuredHdrPeak,
           windowsNativeWindow:
-              Platform.isWindows && _isMpvHdrMode(superResolutionMode),
+              Platform.isWindows && superResolutionMode.isHdr,
         ),
       );
       player.setPlaylistMode(PlaylistMode.none);
@@ -415,14 +464,15 @@ abstract class _PlayerPlaybackController with Store {
 
       bool showPlayerError = GStorage.getSetting(SettingsKeys.showPlayerError);
       player.stream.error.listen((event) {
-        if (showPlayerError) {
-          if (!isCurrentPlayer(player)) {
-            return;
-          }
-          if (event.toString().contains('Failed to open') && playerBuffering) {
+        if (isCurrentPlayer(player)) {
+          final actionableMessage = PlayerErrorMapper.toActionableMessage(
+            event,
+            isBuffering: playerBuffering,
+          );
+          if (actionableMessage != null) {
             KazumiDialog.showToast(
-                message: '加载失败, 请尝试更换其他视频来源', showActionButton: true);
-          } else {
+                message: actionableMessage, showActionButton: true);
+          } else if (showPlayerError) {
             KazumiDialog.showToast(
                 message: '播放器内部错误 ${event.toString()} ${videoUrl()}',
                 duration: const Duration(seconds: 5),
@@ -440,6 +490,13 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
+      if (videoSourceFormat == VideoSourceFormat.hls) {
+        await pp.setProperty('demuxer-lavf-format', 'hls');
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+      }
+
       await player.open(
         Media(videoUrl(),
             start: Duration(seconds: offset), httpHeaders: httpHeaders),
@@ -449,8 +506,8 @@ abstract class _PlayerPlaybackController with Store {
         return await _discardIfNotCurrent(candidate);
       }
 
-      if (cachePolicy.networkForced) {
-        KazumiDialog.showToast(message: '正在使用移动数据，已临时启用低内存模式以减少缓存');
+      if (cachePolicy.networkAutomatic) {
+        KazumiDialog.showToast(message: '移动数据下已自动开启低内存模式，可在播放设置中改为始终关闭');
       }
 
       return player;
@@ -475,14 +532,28 @@ abstract class _PlayerPlaybackController with Store {
       if (!identical(mediaPlayer, currentPlayer)) {
         return;
       }
-      if (_isMpvHdrMode(mode)) {
+      if (mode.isHdr) {
         await _setAndroidHdrWindowMode(true);
         await _configureMpvHdr(pp);
       } else {
         await _setAndroidHdrWindowMode(false);
         await _resetMpvHdr(pp);
       }
+      final useCompute = SuperResolutionShader.fromStorageValue(
+              GStorage.getSetting(SettingsKeys.superResolutionShader)) ==
+          SuperResolutionShader.compute;
+      final efficiencyShaders = useCompute
+          ? (Platform.isAndroid
+              ? mpvAnime4KShadersLiteComputeMobile
+              : mpvAnime4KShadersLiteCompute)
+          : mpvAnime4KShadersLite;
+      final qualityShaders = useCompute
+          ? (Platform.isAndroid
+              ? mpvAnime4KShadersComputeMobile
+              : mpvAnime4KShadersCompute)
+          : mpvAnime4KShaders;
       switch (mode) {
+        case SuperResolutionMode.mpvHdrEfficiency:
         case SuperResolutionMode.efficiency:
           await pp.command([
             'change-list',
@@ -490,10 +561,11 @@ abstract class _PlayerPlaybackController with Store {
             'set',
             buildShadersAbsolutePath(
               shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShadersLite,
+              efficiencyShaders,
             ),
           ]);
           break;
+        case SuperResolutionMode.mpvHdrQuality:
         case SuperResolutionMode.quality:
           await pp.command([
             'change-list',
@@ -501,35 +573,11 @@ abstract class _PlayerPlaybackController with Store {
             'set',
             buildShadersAbsolutePath(
               shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShaders,
+              qualityShaders,
             ),
           ]);
           break;
         case SuperResolutionMode.mpvHdr:
-          await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
-          break;
-        case SuperResolutionMode.mpvHdrEfficiency:
-          await pp.command([
-            'change-list',
-            'glsl-shaders',
-            'set',
-            buildShadersAbsolutePath(
-              shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShadersLite,
-            ),
-          ]);
-          break;
-        case SuperResolutionMode.mpvHdrQuality:
-          await pp.command([
-            'change-list',
-            'glsl-shaders',
-            'set',
-            buildShadersAbsolutePath(
-              shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShaders,
-            ),
-          ]);
-          break;
         case SuperResolutionMode.off:
           await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
           break;
@@ -540,29 +588,17 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
-  bool _isMpvHdrMode(SuperResolutionMode mode) {
-    return switch (mode) {
-      SuperResolutionMode.mpvHdr ||
-      SuperResolutionMode.mpvHdrEfficiency ||
-      SuperResolutionMode.mpvHdrQuality =>
-        true,
-      _ => false,
-    };
-  }
-
-  bool _supportsMpvHdr() => Platform.isWindows || Platform.isAndroid;
-
   bool get usesWindowsDcompHdr =>
-      Platform.isWindows && _isMpvHdrMode(superResolutionMode);
+      Platform.isWindows && superResolutionMode.isHdr;
 
   bool wouldUseWindowsDcompHdr(SuperResolutionMode mode) =>
-      Platform.isWindows && _isMpvHdrMode(mode);
+      Platform.isWindows && mode.isHdr;
 
   bool get usesAndroidNativeMpvHdr =>
-      Platform.isAndroid && _isMpvHdrMode(superResolutionMode);
+      Platform.isAndroid && superResolutionMode.isHdr;
 
   bool wouldUseAndroidNativeMpvHdr(SuperResolutionMode mode) =>
-      Platform.isAndroid && _isMpvHdrMode(mode);
+      Platform.isAndroid && mode.isHdr;
 
   Future<void> _setAndroidHdrWindowMode(bool enabled) async {
     if (!Platform.isAndroid || _androidHdrWindowModeEnabled == enabled) return;
@@ -616,10 +652,11 @@ abstract class _PlayerPlaybackController with Store {
     await pp.setProperty('video-sync', 'audio');
   }
 
+  int get _configuredHdrPeak =>
+      GStorage.getSetting(SettingsKeys.mpvHdrTargetPeak).clamp(100, 10000).toInt();
+
   Future<String> _mpvHdrTargetPeak() async {
-    final configured = GStorage.getSetting(SettingsKeys.mpvHdrTargetPeak)
-        .clamp(100, 10000)
-        .toInt();
+    final configured = _configuredHdrPeak;
     if (Platform.isAndroid) {
       final capabilities =
           await PlatformEnvironmentService.getAndroidHdrDisplayCapabilities();
@@ -750,15 +787,12 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
-  Future<Uint8List?> screenshot({String format = 'image/jpeg'}) async {
-    return await mediaPlayer!.screenshot(format: format);
-  }
-
   Future<Uint8List?> screenshotPng() async {
     final player = mediaPlayer;
     if (player == null) {
       return null;
     }
-    return await screenshotService.capturePng(player);
+    // Encode the captured frame natively; PlayerState dimensions may be stale.
+    return player.safeScreenshot(format: 'image/png');
   }
 }

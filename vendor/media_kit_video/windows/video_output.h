@@ -38,6 +38,7 @@ typedef struct _VideoOutputConfiguration {
   bool enable_hardware_acceleration;
   bool windows_native_window;
   bool windows_native_rtx_hdr;
+  int32_t hdr_peak = 1000;
 
   _VideoOutputConfiguration(std::optional<int64_t> width = std::nullopt,
                             std::optional<int64_t> height = std::nullopt,

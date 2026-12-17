@@ -17,11 +17,25 @@ void LogFailure(const char* operation, HRESULT result) {
 
 HdrDcompRenderer::HdrDcompRenderer(int32_t width,
                                    int32_t height,
-                                   IDXGIAdapter* flutter_adapter)
-    : width_(std::max(width, 1)), height_(std::max(height, 1)) {
+                                   IDXGIAdapter* flutter_adapter, int32_t peak_nits)
+    : width_(std::max(width, 1)), height_(std::max(height, 1)),
+      peak_nits_(peak_nits) {
   if (!CreateDevice(flutter_adapter) || !CreateSwapChain()) {
     throw std::runtime_error("Unable to create HDR composition swap chain.");
   }
+  wchar_t compat[2] = {};
+  if (::GetEnvironmentVariableW(L"KAZUMI_HDR_COMPAT", compat, 2) == 1 &&
+      compat[0] == L'1') {
+    UseCompatibilityRenderer(flutter_adapter);
+  } else {
+    direct_.Attach(MailboxSwapChain::WrapComposition(composition_swap_chain_.Get()));
+  }
+}
+
+void HdrDcompRenderer::UseCompatibilityRenderer(IDXGIAdapter* adapter) {
+  direct_.Reset();
+  mpv_renderer_ = std::make_unique<D3D11Renderer>(
+      width_, height_, adapter, DXGI_FORMAT_R10G10B10A2_UNORM);
 }
 
 HdrDcompRenderer::~HdrDcompRenderer() {
@@ -78,8 +92,7 @@ bool HdrDcompRenderer::CreateDevice(IDXGIAdapter* flutter_adapter) {
                HRESULT_FROM_WIN32(GetLastError()));
     return false;
   }
-  mpv_renderer_ = std::make_unique<D3D11Renderer>(
-      width_, height_, flutter_adapter, DXGI_FORMAT_R10G10B10A2_UNORM);
+
   return true;
 }
 
@@ -161,10 +174,10 @@ bool HdrDcompRenderer::ConfigureHdr() {
     metadata.BluePrimary[1] = 2300;
     metadata.WhitePoint[0] = 15635;
     metadata.WhitePoint[1] = 16450;
-    metadata.MaxMasteringLuminance = 1000 * 10000;
+    metadata.MaxMasteringLuminance = static_cast<UINT>(peak_nits_);
     metadata.MinMasteringLuminance = 1;
-    metadata.MaxContentLightLevel = 1000;
-    metadata.MaxFrameAverageLightLevel = 400;
+    metadata.MaxContentLightLevel = static_cast<UINT16>(peak_nits_);
+    metadata.MaxFrameAverageLightLevel = 0;  // Unknown for generated HDR.
     swap_chain4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10,
                                 sizeof(metadata), &metadata);
   }
@@ -193,7 +206,7 @@ bool HdrDcompRenderer::Resize(int32_t width, int32_t height) {
     LogFailure("ResizeBuffers", result);
     return false;
   }
-  if (!mpv_renderer_->SetSize(width, height)) {
+  if (!direct_ && !mpv_renderer_->SetSize(width, height)) {
     return false;
   }
   width_ = width;
@@ -202,6 +215,12 @@ bool HdrDcompRenderer::Resize(int32_t width, int32_t height) {
 }
 
 bool HdrDcompRenderer::Present() {
+  if (direct_) {
+    // The render and flip share the same immediate context and GPU queue.
+    const HRESULT hr = composition_swap_chain_->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+    if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING) LogFailure("Present", hr);
+    return SUCCEEDED(hr);
+  }
   mpv_renderer_->ProducerCommit();
   Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer;
   HRESULT result = composition_swap_chain_->GetBuffer(

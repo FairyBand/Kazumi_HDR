@@ -16,6 +16,9 @@ class DanmakuClient {
     Map<String, dynamic> headers = const {},
     CancelToken? cancelToken,
   }) async {
+    if (dandanCredentials.values.any((value) => value.trim().isEmpty)) {
+      throw StateError("此构建未配置弹弹play API 凭据");
+    }
     final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final uri = Uri.parse(url);
     final requestHeaders = <String, dynamic>{

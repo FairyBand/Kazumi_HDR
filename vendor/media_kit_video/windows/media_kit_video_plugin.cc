@@ -255,6 +255,12 @@ void MediaKitVideoPlugin::HandleMethodCall(
         configuration[flutter::EncodableValue("windowsNativeWindow")]);
     auto configuration_windows_native_rtx_hdr = std::get<bool>(
         configuration[flutter::EncodableValue("windowsNativeRtxHdr")]);
+    const auto peak = configuration.find(flutter::EncodableValue("windowsHdrPeak"));
+    if (peak != configuration.end()) {
+      if (const auto* nits = std::get_if<int32_t>(&peak->second)) {
+        if (*nits >= 100 && *nits <= 10000) configuration_value.hdr_peak = *nits;
+      }
+    }
     if (configuration_width.compare("null") != 0) {
       configuration_value.width =
           static_cast<int64_t>(std::stoll(configuration_width.c_str()));

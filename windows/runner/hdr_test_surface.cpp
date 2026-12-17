@@ -139,7 +139,7 @@ bool HdrTestSurface::CreateSwapChain(uint32_t width, uint32_t height) {
     metadata.BluePrimary[1] = 2300;
     metadata.WhitePoint[0] = 15635;
     metadata.WhitePoint[1] = 16450;
-    metadata.MaxMasteringLuminance = 1000 * 10000;
+    metadata.MaxMasteringLuminance = 1000;
     metadata.MinMasteringLuminance = 1;
     metadata.MaxContentLightLevel = 1000;
     metadata.MaxFrameAverageLightLevel = 400;

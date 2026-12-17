@@ -137,6 +137,9 @@ class VideoControllerConfiguration {
   /// which is not supported by libmpv's render API.
   final bool windowsNativeWindow;
 
+  /// Peak luminance of the PQ output in nits, shared with mpv's target-peak.
+  final int windowsHdrPeak;
+
   /// Enables mpv's NVIDIA RTX Video HDR d3d11vpp filter for the native
   /// Windows HWND path.
   final bool windowsNativeRtxHdr;
@@ -153,6 +156,7 @@ class VideoControllerConfiguration {
     this.androidAttachSurfaceAfterVideoParameters,
     this.androidNativeSurfaceView = false,
     this.windowsNativeWindow = false,
+    this.windowsHdrPeak = 1000,
     this.windowsNativeRtxHdr = false,
   });
 
@@ -168,6 +172,7 @@ class VideoControllerConfiguration {
     bool? androidAttachSurfaceAfterVideoParameters,
     bool? androidNativeSurfaceView,
     bool? windowsNativeWindow,
+    int? windowsHdrPeak,
     bool? windowsNativeRtxHdr,
   }) =>
       VideoControllerConfiguration(
@@ -186,6 +191,7 @@ class VideoControllerConfiguration {
         androidNativeSurfaceView:
             androidNativeSurfaceView ?? this.androidNativeSurfaceView,
         windowsNativeWindow: windowsNativeWindow ?? this.windowsNativeWindow,
+        windowsHdrPeak: windowsHdrPeak ?? this.windowsHdrPeak,
         windowsNativeRtxHdr: windowsNativeRtxHdr ?? this.windowsNativeRtxHdr,
       );
 }

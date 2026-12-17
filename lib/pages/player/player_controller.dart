@@ -14,6 +14,7 @@ import 'package:kazumi/pages/player/controller/player_panel_controller.dart';
 import 'package:kazumi/pages/player/controller/player_playback_controller.dart';
 import 'package:kazumi/pages/player/controller/player_super_resolution.dart';
 import 'package:kazumi/pages/player/controller/player_syncplay_controller.dart';
+import 'package:kazumi/pages/player/controller/player_screenshot_controller.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/shaders/shader_asset_service.dart';
@@ -44,6 +45,7 @@ class PlayerController implements Disposable {
   PlaybackInitParams? _lastPlaybackInitParams;
   SuperResolutionMode? _sessionSuperResolutionMode;
   final PlayerPanelController panel = PlayerPanelController();
+  final PlayerScreenshotController screenshots = PlayerScreenshotController();
   final PlayerDebugController debug = PlayerDebugController();
 
   late final PlayerDanmakuController danmaku;
@@ -85,6 +87,8 @@ class PlayerController implements Disposable {
   late String referer;
   String? coverUrl;
   String videoUrl = '';
+  String _bangumiName = '';
+  String _episodeTitle = '';
   bool isLocalPlayback = false;
   Timer? hideVolumeUITimer;
   Timer? _volumeGestureSyncTimer;
@@ -164,6 +168,13 @@ class PlayerController implements Disposable {
     unawaited(GStorage.putSetting<double>(SettingsKeys.defaultVolume, clamped));
   }
 
+  /// Describes [videoUrl], not the episode the page may still be resolving.
+  String get mediaTitle {
+    final episode =
+        _episodeTitle.isNotEmpty ? _episodeTitle : '第 $currentEpisode 集';
+    return _bangumiName.isEmpty ? episode : '$_bangumiName · $episode';
+  }
+
   Future<bool> init(
     PlaybackInitParams params, {
     bool preserveAudioSession = false,
@@ -184,6 +195,8 @@ class PlayerController implements Disposable {
     }
 
     videoUrl = params.videoUrl;
+    _bangumiName = params.bangumiName ?? '';
+    _episodeTitle = params.episodeTitle.trim();
     isLocalPlayback = params.isLocalPlayback;
     bangumiId = params.bangumiId;
     currentEpisode = params.episode;
@@ -229,6 +242,7 @@ class PlayerController implements Disposable {
         offset: params.offset,
         initialSuperResolutionMode: _sessionSuperResolutionMode,
         playOnOpen: playOnOpen,
+        videoSourceFormat: params.videoSourceFormat,
       );
     } catch (e) {
       if (initialization.isStale) {
@@ -478,6 +492,7 @@ class PlayerController implements Disposable {
     if (_shutdownFuture != null) {
       return;
     }
+    screenshots.dispose();
     final shutdown = _shutdownResources();
     _shutdownFuture = shutdown;
     unawaited(
@@ -541,13 +556,7 @@ class PlayerController implements Disposable {
     await _releasePlaybackResources();
   }
 
-  Future<Uint8List?> screenshot({String format = 'image/jpeg'}) async {
-    return await playback.screenshot(format: format);
-  }
-
-  Future<Uint8List?> screenshotPng() async {
-    return await playback.screenshotPng();
-  }
+  Future<Uint8List?> screenshotPng() => playback.screenshotPng();
 
   void setButtonForwardTime(int time) {
     playback.buttonSkipTime = time;

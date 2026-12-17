@@ -47,6 +47,14 @@ class MailboxSwapChain final : public IDXGISwapChain {
                         DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM,
                         bool shared = true);
 
+  // mpv can request a buffer and call Present, but only the host should
+  // flip the composition chain. Keep the facade's no-op Present in both modes.
+  static MailboxSwapChain* WrapComposition(IDXGISwapChain* chain) {
+    auto* facade = new MailboxSwapChain();
+    facade->composition_ = chain;
+    return facade;
+  }
+
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid,
                                            void** ppv) override;
   ULONG STDMETHODCALLTYPE AddRef() override;
@@ -171,6 +179,7 @@ class MailboxSwapChain final : public IDXGISwapChain {
   DXGI_FORMAT format_ = DXGI_FORMAT_B8G8R8A8_UNORM;
   bool shared_ = true;
 
+  Microsoft::WRL::ComPtr<IDXGISwapChain> composition_;
   TextureSlot slots_[4];
 
   // Lock-free mailbox state — see bit-field comment at top of class.

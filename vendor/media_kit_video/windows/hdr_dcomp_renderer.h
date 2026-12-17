@@ -18,15 +18,15 @@ class HdrDcompRenderer {
  public:
   HdrDcompRenderer(int32_t width,
                    int32_t height,
-                   IDXGIAdapter* flutter_adapter);
+                   IDXGIAdapter* flutter_adapter, int32_t peak_nits);
   ~HdrDcompRenderer();
 
   HdrDcompRenderer(const HdrDcompRenderer&) = delete;
   HdrDcompRenderer& operator=(const HdrDcompRenderer&) = delete;
 
-  ID3D11Device* device() const { return mpv_renderer_->device(); }
+  ID3D11Device* device() const { return direct_ ? composition_device_.Get() : mpv_renderer_->device(); }
   IDXGISwapChain* mpv_swap_chain() const {
-    return mpv_renderer_->swap_chain();
+    return direct_ ? static_cast<IDXGISwapChain*>(direct_.Get()) : mpv_renderer_->swap_chain();
   }
   IDXGISwapChain1* composition_swap_chain() const {
     return composition_swap_chain_.Get();
@@ -36,6 +36,8 @@ class HdrDcompRenderer {
 
   bool Resize(int32_t width, int32_t height);
   bool Present();
+  bool direct() const { return direct_ != nullptr; }
+  void UseCompatibilityRenderer(IDXGIAdapter* adapter);
 
  private:
   bool CreateDevice(IDXGIAdapter* flutter_adapter);
@@ -45,12 +47,14 @@ class HdrDcompRenderer {
 
   int32_t width_ = 1;
   int32_t height_ = 1;
+  const int32_t peak_nits_;
   Microsoft::WRL::ComPtr<ID3D11Device> composition_device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> composition_context_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext4> composition_context4_;
   Microsoft::WRL::ComPtr<ID3D11Fence> composition_fence_;
   uint64_t composition_fence_value_ = 0;
   HANDLE composition_fence_event_ = nullptr;
+  Microsoft::WRL::ComPtr<MailboxSwapChain> direct_;
   std::unique_ptr<D3D11Renderer> mpv_renderer_;
   Microsoft::WRL::ComPtr<IDXGISwapChain1> composition_swap_chain_;
   std::unordered_map<void*, Microsoft::WRL::ComPtr<ID3D11Texture2D>>

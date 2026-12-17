@@ -237,7 +237,7 @@ void VideoOutput::CreateHdrCompositionOutput() {
     Microsoft::WRL::ComPtr<IDXGIAdapter> flutter_adapter;
     flutter_adapter.Attach(view->GetGraphicsAdapter());
     hdr_dcomp_renderer_ = std::make_unique<HdrDcompRenderer>(
-        initial_width, initial_height, flutter_adapter.Get());
+        initial_width, initial_height, flutter_adapter.Get(), configuration_.hdr_peak);
     mpv_dxgi_init_params init_params = {hdr_dcomp_renderer_->device(),
                                         hdr_dcomp_renderer_->mpv_swap_chain()};
     mpv_render_param params[] = {
@@ -245,8 +245,14 @@ void VideoOutput::CreateHdrCompositionOutput() {
         {MPV_RENDER_PARAM_DXGI_INIT_PARAMS, &init_params},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    const int result =
-        mpv_render_context_create(&render_context_, handle_, params);
+    int result = mpv_render_context_create(&render_context_, handle_, params);
+    if (result < 0 && hdr_dcomp_renderer_->direct()) {
+      std::cout << "media_kit: direct HDR init failed: " << mpv_error_string(result)
+                << "; retrying shared textures" << std::endl;
+      hdr_dcomp_renderer_->UseCompatibilityRenderer(flutter_adapter.Get());
+      init_params = {hdr_dcomp_renderer_->device(), hdr_dcomp_renderer_->mpv_swap_chain()};
+      result = mpv_render_context_create(&render_context_, handle_, params);
+    }
     if (result < 0) {
       hdr_dcomp_renderer_.reset();
       throw std::runtime_error(std::string("mpv DXGI render context: ") +
@@ -263,7 +269,7 @@ void VideoOutput::CreateHdrCompositionOutput() {
       AttachHdrCompositionLayer();
     }
     std::cout << "media_kit: VideoOutput: Using embedded HDR "
-                 "DirectComposition output."
+                 "DirectComposition output: " << (hdr_dcomp_renderer_->direct() ? "direct" : "compat")
               << std::endl;
   } catch (const std::exception &error) {
     std::cout << "media_kit: VideoOutput: HDR DirectComposition setup failed: "
@@ -296,6 +302,9 @@ void VideoOutput::AttachHdrCompositionLayer() {
       static_cast<int32_t>(left), static_cast<int32_t>(top),
       static_cast<uint32_t>(std::max<int64_t>(width, 1)),
       static_cast<uint32_t>(std::max<int64_t>(height, 1)), true);
+  if (!attached) {
+    std::cerr << "media_kit: failed to attach HDR composition layer" << std::endl;
+  }
   hdr_layer_attached_.store(attached);
 }
 
@@ -424,9 +433,11 @@ void VideoOutput::Render() {
         std::cout << "media_kit: VideoOutput: HDR render failed: "
                   << render_result << " (" << mpv_error_string(render_result)
                   << ")" << std::endl;
+        return;
       }
-      mpv_render_context_report_swap(render_context_);
-      hdr_dcomp_renderer_->Present();
+      if (hdr_dcomp_renderer_->Present()) {
+        mpv_render_context_report_swap(render_context_);
+      }
       return;
     }
     // H/W
@@ -518,14 +529,14 @@ void VideoOutput::SetNativeWindowRect(int64_t left, int64_t top, int64_t width,
     return;
   }
   bool changed = false;
+  bool resized = false;
   {
     std::lock_guard<std::mutex> lock(hdr_rect_mutex_);
     const auto normalized_width = std::max<int64_t>(width, 1);
     const auto normalized_height = std::max<int64_t>(height, 1);
-    changed = !native_window_rect_valid_ || native_window_left_ != left ||
-              native_window_top_ != top ||
-              native_window_width_ != normalized_width ||
-              native_window_height_ != normalized_height ||
+    resized = !native_window_rect_valid_ || native_window_width_ != normalized_width ||
+              native_window_height_ != normalized_height;
+    changed = resized || native_window_left_ != left || native_window_top_ != top ||
               native_window_clip_top_ != clip_top ||
               native_window_clip_bottom_ != clip_bottom;
     if (changed) {
@@ -536,7 +547,7 @@ void VideoOutput::SetNativeWindowRect(int64_t left, int64_t top, int64_t width,
       native_window_clip_top_ = clip_top;
       native_window_clip_bottom_ = clip_bottom;
       native_window_rect_valid_ = true;
-      ++hdr_rect_generation_;
+      if (resized) ++hdr_rect_generation_;
     }
   }
   if (!changed)
@@ -546,7 +557,7 @@ void VideoOutput::SetNativeWindowRect(int64_t left, int64_t top, int64_t width,
     // render targets is deliberately delayed until resize events settle, so
     // interactive window changes keep presenting video frames.
     AttachHdrCompositionLayer();
-    QueueHdrBackingResize();
+    if (resized) QueueHdrBackingResize();
     return;
   }
   SyncNativeWindowRect();
@@ -626,9 +637,13 @@ void VideoOutput::DrainHdrResize() {
     generation = hdr_rect_generation_;
   }
   if (!destroyed_.load() && hdr_dcomp_renderer_) {
-    hdr_dcomp_renderer_->Resize(static_cast<int32_t>(width),
-                                static_cast<int32_t>(height));
-    AttachHdrCompositionLayer();
+    if (hdr_dcomp_renderer_->Resize(static_cast<int32_t>(width),
+                                    static_cast<int32_t>(height))) {
+      AttachHdrCompositionLayer();
+      // ResizeBuffers discards the paused frame. Redraw even if the decoder
+      // does not send a new frame until playback resumes.
+      NotifyRender();
+    }
   }
   hdr_resize_scheduled_.store(false);
 

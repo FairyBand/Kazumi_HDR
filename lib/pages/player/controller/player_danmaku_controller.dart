@@ -2,7 +2,6 @@
 
 import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 import 'package:kazumi/modules/danmaku/danmaku_module.dart';
-import 'package:kazumi/pages/player/controller/player_models.dart';
 import 'package:kazumi/pages/download/download_controller.dart';
 import 'package:kazumi/request/apis/danmaku_api.dart';
 import 'package:kazumi/services/logging/logger.dart';
@@ -60,30 +59,6 @@ class DanmakuLoadResult {
   bool get isFailed => status == DanmakuLoadStatus.failed;
 }
 
-class DanmakuTimeline {
-  static int? resolveSourceSecond(
-    Duration playbackPosition,
-    double timelineOffsetSeconds,
-  ) {
-    final sourceMilliseconds = playbackPosition.inMilliseconds -
-        (timelineOffsetSeconds * 1000).round();
-    if (sourceMilliseconds < 0) {
-      return null;
-    }
-    return Duration(milliseconds: sourceMilliseconds).inSeconds;
-  }
-
-  static int staggerDelayMilliseconds({
-    required int index,
-    required int total,
-  }) {
-    if (total <= 0) {
-      return 0;
-    }
-    return index * 1000 ~/ total;
-  }
-}
-
 abstract class _PlayerDanmakuController with Store {
   _PlayerDanmakuController({
     required this.isLocalPlayback,
@@ -95,36 +70,39 @@ abstract class _PlayerDanmakuController with Store {
 
   late canvas.DanmakuController canvasController;
 
-  final Map<int, List<DanmakuEntry>> danDanmakus = {};
+  final List<DanmakuEntry> danDanmakus = [];
   @observable
   bool danmakuOn = false;
   @observable
   bool danmakuLoading = false;
-  DanmakuDestination danmakuDestination = DanmakuDestination.remoteDanmaku;
 
   int bangumiID = 0;
-  int _scheduledDanmakuGeneration = 0;
-
-  int get scheduledDanmakuGeneration => _scheduledDanmakuGeneration;
 
   double get timelineOffsetSeconds {
     final offset = GStorage.getSetting(SettingsKeys.danmakuTimeOffset);
     return offset;
   }
 
-  int? resolveDanmakuSecond(Duration playbackPosition) {
-    return DanmakuTimeline.resolveSourceSecond(
-      playbackPosition,
-      timelineOffsetSeconds,
-    );
+  // Entries in [from, to); requires from <= to.
+  Iterable<DanmakuEntry> danmakusPlayedBetween(Duration from, Duration to) {
+    final offset = timelineOffsetSeconds;
+    final start = from.inMicroseconds / Duration.microsecondsPerSecond - offset;
+    final end = to.inMicroseconds / Duration.microsecondsPerSecond - offset;
+    return danDanmakus.getRange(_firstIndexAt(start), _firstIndexAt(end));
   }
 
-  List<DanmakuEntry> danmakusForPlaybackPosition(Duration playbackPosition) {
-    final danmakuSecond = resolveDanmakuSecond(playbackPosition);
-    if (danmakuSecond == null) {
-      return const [];
+  int _firstIndexAt(double seconds) {
+    var low = 0;
+    var high = danDanmakus.length;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      if (danDanmakus[mid].time < seconds) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
     }
-    return danDanmakus[danmakuSecond] ?? const [];
+    return low;
   }
 
   @action
@@ -132,13 +110,7 @@ abstract class _PlayerDanmakuController with Store {
     danmakuOn = value;
   }
 
-  void clearAndInvalidateScheduledDanmakus() {
-    _scheduledDanmakuGeneration++;
-    canvasController.clear();
-  }
-
-  // Fetching must not mutate current danmaku state; VideoPageController applies
-  // the result only after confirming the playback session is still current.
+  // Apply fetched data only after VideoPageController validates the session.
   Future<DanmakuLoadResult> fetchDanmaku(
     int bangumiId,
     String pluginName,
@@ -322,10 +294,9 @@ abstract class _PlayerDanmakuController with Store {
         ? mergeDuplicateDanmakus(danmakus, timeWindowSeconds: 5)
         : danmakus;
 
-    for (final element in listToAdd) {
-      final danmakuSecond = element.time.toInt();
-      (danDanmakus[danmakuSecond] ??= <DanmakuEntry>[]).add(element);
-    }
+    danDanmakus
+      ..addAll(listToAdd)
+      ..sort((a, b) => a.time.compareTo(b.time));
   }
 
   void updateDanmakuSpeed(double playerSpeed) {

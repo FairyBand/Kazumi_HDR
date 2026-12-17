@@ -65,9 +65,10 @@ abstract class _PopularController with Store {
       bangumiList.clear();
     }
     isLoadingMore = true;
-    final result = await BangumiApi.getBangumiList(
+    var tag = currentTag;
+    var result = await BangumiApi.getBangumiList(
       rank: Random().nextInt(8000) + 1,
-      tag: currentTag,
+      tag: tag,
     );
     bangumiList.addAll(result);
     isLoadingMore = false;

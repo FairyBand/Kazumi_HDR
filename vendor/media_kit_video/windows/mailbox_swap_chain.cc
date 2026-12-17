@@ -11,6 +11,7 @@
 #include <iostream>
 
 MailboxSwapChain::~MailboxSwapChain() {
+  if (composition_) return;
   WaitForGpuIdle();
   ReleaseSlots();
   if (resize_fence_event_) {
@@ -110,6 +111,7 @@ ULONG STDMETHODCALLTYPE MailboxSwapChain::Release() {
 HRESULT STDMETHODCALLTYPE MailboxSwapChain::GetBuffer(UINT Buffer,
                                                        REFIID riid,
                                                        void** ppSurface) {
+  if (composition_) return composition_->GetBuffer(Buffer, riid, ppSurface);
   if (!ppSurface) return E_POINTER;
   if (Buffer != 0) return DXGI_ERROR_INVALID_CALL;
 
@@ -128,6 +130,7 @@ HRESULT STDMETHODCALLTYPE MailboxSwapChain::GetBuffer(UINT Buffer,
 
 HRESULT STDMETHODCALLTYPE
 MailboxSwapChain::GetDesc(DXGI_SWAP_CHAIN_DESC* pDesc) {
+  if (composition_) return composition_->GetDesc(pDesc);
   if (!pDesc) return E_POINTER;
   *pDesc = {};
   pDesc->BufferDesc.Width = static_cast<UINT>(width_);

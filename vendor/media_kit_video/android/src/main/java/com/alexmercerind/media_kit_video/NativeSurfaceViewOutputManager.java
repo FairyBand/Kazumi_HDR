@@ -28,6 +28,13 @@ public class NativeSurfaceViewOutputManager {
         }
     }
 
+    public void setFit(long handle, String fit) {
+        synchronized (lock) {
+            final NativeSurfaceViewOutput output = outputs.get(handle);
+            if (output != null) output.setFit(fit);
+        }
+    }
+
     public void setSurfaceSize(long handle, int width, int height) {
         synchronized (lock) {
             final NativeSurfaceViewOutput output = outputs.get(handle);

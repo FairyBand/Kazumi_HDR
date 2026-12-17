@@ -58,6 +58,12 @@ public class MediaKitVideoPlugin implements FlutterPlugin, MethodCallHandler {
                 result.success(null);
                 break;
             }
+            case "VideoOutputManager.SetNativeFit": {
+                final long handle = Long.parseLong(call.argument("handle"));
+                nativeSurfaceViewOutputManager.setFit(handle, call.argument("fit"));
+                result.success(null);
+                break;
+            }
             case "VideoOutputManager.SetSurfaceSize": {
                 final long handle = Long.parseLong(call.argument("handle"));
                 final int width = Integer.parseInt(call.argument("width"));

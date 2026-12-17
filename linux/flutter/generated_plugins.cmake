@@ -3,15 +3,16 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
-  desktop_webview_window
+  app_links_linux
   dynamic_color
   file_selector_linux
   flutter_volume_controller
   media_kit_libs_linux
-  media_kit_video
   screen_retriever_linux
   tray_manager
   url_launcher_linux
+  media_kit_video
+  webkit_webview
   window_manager
 )
 

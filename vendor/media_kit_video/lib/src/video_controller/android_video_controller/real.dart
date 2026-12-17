@@ -300,8 +300,6 @@ class AndroidVideoController extends PlatformVideoController {
               {
                 final int handle = call.arguments['handle'];
                 final int wid = call.arguments['wid'];
-                final int width = call.arguments['width'];
-                final int height = call.arguments['height'];
                 final controller = _controllers[handle];
                 if (controller != null) {
                   controller.wid.value = wid;

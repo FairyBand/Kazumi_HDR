@@ -4,17 +4,16 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_mobx/flutter_mobx.dart';
+import 'package:kazumi/pages/player/hdr_viewport.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:kazumi/pages/player/player_controller.dart';
 
 class PlayerItemSurface extends StatefulWidget {
-  const PlayerItemSurface({
-    super.key,
-    required this.playerController,
-  });
+  const PlayerItemSurface({super.key, required this.playerController});
 
   final PlayerController playerController;
 
@@ -23,181 +22,114 @@ class PlayerItemSurface extends StatefulWidget {
 }
 
 class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
-  static const MethodChannel _mediaKitVideoChannel =
-      MethodChannel('com.alexmercerind/media_kit_video');
+  static const MethodChannel _mediaKitVideoChannel = MethodChannel(
+    'com.alexmercerind/media_kit_video',
+  );
   static const String _androidNativeSurfaceViewType =
       'com.alexmercerind/media_kit_video/native_surface_view';
-
-  Rect? _lastHdrRect;
-  Rect? _pendingHdrRect;
-  bool _hdrPostFrameScheduled = false;
-  bool _hdrRectSyncInFlight = false;
 
   bool get _usesWindowsDcompHdr =>
       Platform.isWindows &&
       widget.playerController.playback.usesWindowsDcompHdr;
 
-  void _scheduleHdrRectSync() {
-    if (!_usesWindowsDcompHdr) {
-      _lastHdrRect = null;
-      _pendingHdrRect = null;
-      return;
-    }
-    if (_hdrPostFrameScheduled) return;
-    _hdrPostFrameScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _hdrPostFrameScheduled = false;
-      if (!mounted || !_usesWindowsDcompHdr) return;
-      _queueHdrRectSync();
-    });
-  }
-
-  void _queueHdrRectSync() {
-    final renderObject = context.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.hasSize) {
-      return;
-    }
-    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
-    final topLeft = renderObject.localToGlobal(Offset.zero);
-    // Compare integral physical pixels. Fractional logical coordinates can
-    // otherwise enqueue several native resizes that all produce the same DComp
-    // bounds.
-    final left = (topLeft.dx * pixelRatio).roundToDouble();
-    final top = (topLeft.dy * pixelRatio).roundToDouble();
-    final right =
-        ((topLeft.dx + renderObject.size.width) * pixelRatio).roundToDouble();
-    final bottom =
-        ((topLeft.dy + renderObject.size.height) * pixelRatio).roundToDouble();
-    final rect = Rect.fromLTWH(
-      left,
-      top,
-      (right - left).clamp(1.0, double.infinity),
-      (bottom - top).clamp(1.0, double.infinity),
-    );
-    if (_lastHdrRect == rect || _pendingHdrRect == rect) return;
-    _pendingHdrRect = rect;
-    if (!_hdrRectSyncInFlight) {
-      unawaited(_drainHdrRectSync());
-    }
-  }
-
-  Future<void> _drainHdrRectSync() async {
-    _hdrRectSyncInFlight = true;
-    try {
-      while (mounted && _usesWindowsDcompHdr && _pendingHdrRect != null) {
-        final rect = _pendingHdrRect!;
-        _pendingHdrRect = null;
-        if (_lastHdrRect == rect) continue;
-
-        final player = widget.playerController.playback.mediaPlayer;
-        if (player == null) continue;
-        final handle = await player.handle;
-        if (!mounted ||
-            !_usesWindowsDcompHdr ||
-            !identical(player, widget.playerController.playback.mediaPlayer)) {
-          continue;
-        }
-        await _mediaKitVideoChannel.invokeMethod<void>(
-          'VideoOutputManager.SetNativeRect',
-          {
-            'handle': handle.toString(),
-            'left': rect.left.toInt().toString(),
-            'top': rect.top.toInt().toString(),
-            'width': rect.width.toInt().toString(),
-            'height': rect.height.toInt().toString(),
-          },
-        );
-        _lastHdrRect = rect;
-      }
-    } on PlatformException {
-      // Output disposal can race the final layout callback during HDR/SDR
-      // switching. The next layout pass will retry the newest rectangle.
-    } finally {
-      _hdrRectSyncInFlight = false;
-      if (mounted && _usesWindowsDcompHdr && _pendingHdrRect != null) {
-        unawaited(_drainHdrRectSync());
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final playerController = widget.playerController;
-    return Observer(builder: (context) {
-      Widget surface;
-      if (playerController.playback.loading ||
-          playerController.playback.videoController == null) {
-        surface = Container(
-          color: _usesWindowsDcompHdr ? Colors.transparent : Colors.black,
-          child: const Center(
-            child: CircularProgressIndicator(),
-          ),
-        );
-      } else {
-        final aspectRatioMode = playerController.panel.aspectRatioMode;
-        final Widget video;
-        if (playerController.playback.usesAndroidNativeMpvHdr) {
-          video = _AndroidNativeSurfaceVideo(
-            playerController: playerController,
-            fit: aspectRatioMode.fit,
+    return Observer(
+      builder: (context) {
+        Widget surface;
+        if (playerController.playback.loading ||
+            playerController.playback.videoController == null) {
+          surface = Container(
+            color: _usesWindowsDcompHdr ? Colors.transparent : Colors.black,
+            child: const Center(child: CircularProgressIndicator()),
           );
         } else {
-          video = Video(
-            controller: playerController.playback.videoController!,
-            controls: NoVideoControls,
-            pauseUponEnteringBackgroundMode: false,
-            fill: _usesWindowsDcompHdr ? Colors.transparent : Colors.black,
-            fit: aspectRatioMode.fit,
-            subtitleViewConfiguration: SubtitleViewConfiguration(
-              style: TextStyle(
-                color: Colors.pink,
-                fontSize: 48.0,
-                background: Paint()..color = Colors.transparent,
-                decoration: TextDecoration.none,
-                fontWeight: FontWeight.bold,
-                shadows: const [
-                  Shadow(
-                    offset: Offset(1.0, 1.0),
-                    blurRadius: 3.0,
-                    color: Color.fromARGB(255, 255, 255, 255),
-                  ),
-                  Shadow(
-                    offset: Offset(-1.0, -1.0),
-                    blurRadius: 3.0,
-                    color: Color.fromARGB(125, 255, 255, 255),
-                  ),
-                ],
+          final aspectRatioMode = playerController.panel.aspectRatioMode;
+          final Widget video;
+          if (playerController.playback.usesAndroidNativeMpvHdr) {
+            video = _AndroidNativeSurfaceVideo(
+              key: ObjectKey(playerController.playback.mediaPlayer),
+              playerController: playerController,
+              fit: aspectRatioMode.fit,
+            );
+          } else {
+            video = Video(
+              controller: playerController.playback.videoController!,
+              controls: NoVideoControls,
+              pauseUponEnteringBackgroundMode: false,
+              fill: _usesWindowsDcompHdr ? Colors.transparent : Colors.black,
+              fit: aspectRatioMode.fit,
+              subtitleViewConfiguration: SubtitleViewConfiguration(
+                style: TextStyle(
+                  color: Colors.pink,
+                  fontSize: 48.0,
+                  background: Paint()..color = Colors.transparent,
+                  decoration: TextDecoration.none,
+                  fontWeight: FontWeight.bold,
+                  shadows: const [
+                    Shadow(
+                      offset: Offset(1.0, 1.0),
+                      blurRadius: 3.0,
+                      color: Color.fromARGB(255, 255, 255, 255),
+                    ),
+                    Shadow(
+                      offset: Offset(-1.0, -1.0),
+                      blurRadius: 3.0,
+                      color: Color.fromARGB(125, 255, 255, 255),
+                    ),
+                  ],
+                ),
+                textAlign: TextAlign.center,
+                padding: const EdgeInsets.all(24.0),
               ),
-              textAlign: TextAlign.center,
-              padding: const EdgeInsets.all(24.0),
-            ),
-          );
+            );
+          }
+          final frameAspectRatio = aspectRatioMode.frameAspectRatio;
+          surface = frameAspectRatio == null
+              ? video
+              : AspectRatio(aspectRatio: frameAspectRatio, child: video);
         }
-        final frameAspectRatio = aspectRatioMode.frameAspectRatio;
-        surface = frameAspectRatio == null
-            ? video
-            : AspectRatio(aspectRatio: frameAspectRatio, child: video);
-      }
 
-      if (!_usesWindowsDcompHdr) {
-        _scheduleHdrRectSync();
-        return surface;
-      }
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          _scheduleHdrRectSync();
-          return CustomPaint(
-            painter: const _ClearFlutterSurfacePainter(),
-            child: surface,
-          );
-        },
-      );
-    });
+        final player = playerController.playback.mediaPlayer;
+        if (!_usesWindowsDcompHdr || player == null) return surface;
+        return HdrViewport(
+          key: ObjectKey(player),
+          fit: playerController.panel.aspectRatioMode.fit,
+          onLayout: (layout, fitChanged) async {
+            final handle = await player.handle;
+            if (!mounted ||
+                !identical(player, playerController.playback.mediaPlayer)) {
+              return;
+            }
+            await _mediaKitVideoChannel.invokeMethod<void>(
+              'VideoOutputManager.SetNativeRect',
+              layout.arguments(handle),
+            );
+            if (fitChanged &&
+                mounted &&
+                identical(player, playerController.playback.mediaPlayer)) {
+              final mpv = player.platform as NativePlayer;
+              await mpv.setProperty(
+                'keepaspect',
+                layout.fit == BoxFit.fill ? 'no' : 'yes',
+              );
+              await mpv.setProperty(
+                'panscan',
+                layout.fit == BoxFit.cover ? '1' : '0',
+              );
+            }
+          },
+          child: surface,
+        );
+      },
+    );
   }
 }
 
 class _AndroidNativeSurfaceVideo extends StatefulWidget {
   const _AndroidNativeSurfaceVideo({
+    super.key,
     required this.playerController,
     required this.fit,
   });
@@ -223,11 +155,16 @@ class _AndroidNativeSurfaceVideoState
   @override
   void didUpdateWidget(_AndroidNativeSurfaceVideo oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldPlayer = oldWidget.playerController.playback.mediaPlayer;
-    final player = widget.playerController.playback.mediaPlayer;
-    if (!identical(oldPlayer, player)) {
-      _handleFuture = player?.handle;
-    }
+    if (oldWidget.fit != widget.fit) unawaited(_syncFit());
+  }
+
+  Future<void> _syncFit() async {
+    final handle = await _handleFuture;
+    if (!mounted || handle == null) return;
+    await _PlayerItemSurfaceState._mediaKitVideoChannel.invokeMethod<void>(
+      'VideoOutputManager.SetNativeFit',
+      {'handle': handle.toString(), 'fit': widget.fit.name},
+    );
   }
 
   @override
@@ -257,24 +194,24 @@ class _AndroidNativeSurfaceVideoState
                 return AndroidViewSurface(
                   controller: controller as AndroidViewController,
                   hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-                  gestureRecognizers: const <Factory<
-                      OneSequenceGestureRecognizer>>{},
+                  gestureRecognizers:
+                      const <Factory<OneSequenceGestureRecognizer>>{},
                 );
               },
               onCreatePlatformView: (params) {
                 return PlatformViewsService.initExpensiveAndroidView(
-                  id: params.id,
-                  viewType: params.viewType,
-                  layoutDirection: TextDirection.ltr,
-                  creationParams: {
-                    'handle': handle.toString(),
-                    'width': width.round().toString(),
-                    'height': height.round().toString(),
-                    'fit': widget.fit.name,
-                  },
-                  creationParamsCodec: const StandardMessageCodec(),
-                  onFocus: () => params.onFocusChanged(true),
-                )
+                    id: params.id,
+                    viewType: params.viewType,
+                    layoutDirection: TextDirection.ltr,
+                    creationParams: {
+                      'handle': handle.toString(),
+                      'width': width.round().toString(),
+                      'height': height.round().toString(),
+                      'fit': widget.fit.name,
+                    },
+                    creationParamsCodec: const StandardMessageCodec(),
+                    onFocus: () => params.onFocusChanged(true),
+                  )
                   ..addOnPlatformViewCreatedListener(
                     params.onPlatformViewCreated,
                   )
@@ -286,19 +223,4 @@ class _AndroidNativeSurfaceVideoState
       },
     );
   }
-}
-
-class _ClearFlutterSurfacePainter extends CustomPainter {
-  const _ClearFlutterSurfacePainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..blendMode = BlendMode.clear,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

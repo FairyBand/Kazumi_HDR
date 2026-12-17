@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:kazumi/bean/appbar/sys_app_bar.dart';
+import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
 import 'package:kazumi/pages/plugin_editor/plugin_catalog_view.dart';
+import 'package:kazumi/pages/plugin_editor/rule_dialogs.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 
 class PluginShopPage extends StatefulWidget {
-  const PluginShopPage({
-    super.key,
-    required this.controller,
-  });
-
+  const PluginShopPage({super.key, required this.controller});
   final PluginsController controller;
 
   @override
@@ -16,38 +13,34 @@ class PluginShopPage extends StatefulWidget {
 }
 
 class _PluginShopPageState extends State<PluginShopPage> {
-  final catalogKey = GlobalKey<PluginCatalogViewState>();
-  bool sortByName = false;
-
-  void _toggleSort() {
-    setState(() {
-      sortByName = !sortByName;
-    });
+  Future<void> _editRepository() async {
+    await showRuleRepositoryDialog(context, widget.controller);
+    // A changed repository remounts the catalog through its key.
+    if (mounted) setState(() {});
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: SysAppBar(
+  Widget build(BuildContext context) => SettingsDetailScaffold(
         title: const Text('规则仓库'),
         actions: [
           IconButton(
-              onPressed: _toggleSort,
-              tooltip: sortByName ? '按名称排序' : '按更新时间排序',
-              icon: Icon(sortByName ? Icons.sort_by_alpha : Icons.access_time)),
-          IconButton(
-              onPressed: () => catalogKey.currentState?.refresh(),
-              tooltip: '刷新规则列表',
-              icon: const Icon(Icons.refresh))
+            onPressed: _editRepository,
+            tooltip: '规则仓库地址',
+            icon: const Icon(Icons.link_rounded),
+          ),
         ],
-      ),
-      body: PluginCatalogView(
-        key: catalogKey,
-        controller: widget.controller,
-        sort:
-            sortByName ? PluginCatalogSort.name : PluginCatalogSort.lastUpdate,
-        errorMessage: '啊咧（⊙.⊙） 无法访问规则仓库',
-      ),
-    );
-  }
+        body: SafeArea(
+          top: false,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1000),
+              child: PluginCatalogView(
+                key: ValueKey(widget.controller.ruleRepository),
+                controller: widget.controller,
+              ),
+            ),
+          ),
+        ),
+      );
 }

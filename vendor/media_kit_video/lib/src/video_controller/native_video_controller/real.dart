@@ -182,6 +182,7 @@ class NativeVideoController extends PlatformVideoController {
             'enableHardwareAcceleration':
                 configuration.enableHardwareAcceleration,
             'windowsNativeWindow': configuration.windowsNativeWindow,
+            'windowsHdrPeak': configuration.windowsHdrPeak,
             'windowsNativeRtxHdr': configuration.windowsNativeRtxHdr,
           },
         },

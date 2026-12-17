@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:kazumi/pages/player/hdr_viewport.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -18,7 +19,6 @@ class HdrPlayerTestApp extends StatefulWidget {
 class _HdrPlayerTestAppState extends State<HdrPlayerTestApp> {
   late final Player _player;
   late final VideoController _controller;
-  int? _handle;
 
   @override
   void initState() {
@@ -41,19 +41,6 @@ class _HdrPlayerTestAppState extends State<HdrPlayerTestApp> {
   Future<void> _start() async {
     final native = _player.platform as NativePlayer;
     await native.waitForPlayerInitialization;
-    _handle = await _player.handle;
-    if (mounted) setState(() {});
-    // The normal widget path updates this from its RenderBox. Send an initial
-    // full-view rectangle as well so this standalone diagnostic is independent
-    // of Video's asynchronous first texture layout.
-    await const MethodChannel('com.alexmercerind/media_kit_video')
-        .invokeMethod<void>('VideoOutputManager.SetNativeRect', {
-      'handle': _handle.toString(),
-      'left': '0',
-      'top': '0',
-      'width': '1280',
-      'height': '720',
-    });
     await native.setProperty('gpu-api', 'd3d11');
     await native.setProperty('d3d11-output-format', 'rgb10_a2');
     await native.setProperty('d3d11-output-csp', 'pq');
@@ -85,10 +72,23 @@ class _HdrPlayerTestAppState extends State<HdrPlayerTestApp> {
           child: Stack(
             children: [
               Positioned.fill(
-                child: _HdrVideoRegion(
-                  player: _player,
-                  controller: _controller,
-                  handle: _handle,
+                child: HdrViewport(
+                  fit: BoxFit.contain,
+                  onLayout: (layout, _) async {
+                    final handle = await _player.handle;
+                    if (!mounted) return;
+                    await const MethodChannel(
+                      'com.alexmercerind/media_kit_video',
+                    ).invokeMethod<void>(
+                      'VideoOutputManager.SetNativeRect',
+                      layout.arguments(handle),
+                    );
+                  },
+                  child: Video(
+                    controller: _controller,
+                    controls: NoVideoControls,
+                    fill: Colors.transparent,
+                  ),
                 ),
               ),
               const Positioned(
@@ -111,75 +111,4 @@ class _HdrPlayerTestAppState extends State<HdrPlayerTestApp> {
       ),
     );
   }
-}
-
-class _HdrVideoRegion extends StatefulWidget {
-  const _HdrVideoRegion({
-    required this.player,
-    required this.controller,
-    required this.handle,
-  });
-
-  final Player player;
-  final VideoController controller;
-  final int? handle;
-
-  @override
-  State<_HdrVideoRegion> createState() => _HdrVideoRegionState();
-}
-
-class _HdrVideoRegionState extends State<_HdrVideoRegion> {
-  static const _channel = MethodChannel('com.alexmercerind/media_kit_video');
-  Rect? _lastRect;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _syncRect());
-        return CustomPaint(
-          painter: const _ClearPainter(),
-          child: Video(
-            controller: widget.controller,
-            controls: NoVideoControls,
-            fill: Colors.transparent,
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _syncRect() async {
-    if (!mounted) return;
-    final handle = widget.handle;
-    if (handle == null) return;
-    final renderObject = context.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.hasSize) return;
-    final ratio = MediaQuery.devicePixelRatioOf(context);
-    final origin = renderObject.localToGlobal(Offset.zero);
-    final rect = Rect.fromLTWH(origin.dx * ratio, origin.dy * ratio,
-        renderObject.size.width * ratio, renderObject.size.height * ratio);
-    if (_lastRect == rect) return;
-    debugPrint('HDR player test: sending rect $rect for $handle');
-    await _channel.invokeMethod<void>('VideoOutputManager.SetNativeRect', {
-      'handle': handle.toString(),
-      'left': rect.left.round().toString(),
-      'top': rect.top.round().toString(),
-      'width': rect.width.round().toString(),
-      'height': rect.height.round().toString(),
-    });
-    _lastRect = rect;
-  }
-}
-
-class _ClearPainter extends CustomPainter {
-  const _ClearPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..blendMode = BlendMode.clear);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

@@ -57,7 +57,7 @@ public class NativeSurfaceViewOutput implements PlatformView, SurfaceHolder.Call
     private final FrameLayout rootView;
     private final SurfaceView surfaceView;
     private final long handle;
-    private final String fit;
+    private String fit;
     private final Object lock = new Object();
 
     private long wid = 0;
@@ -149,6 +149,14 @@ public class NativeSurfaceViewOutput implements PlatformView, SurfaceHolder.Call
             }
             notifySurface(0, width, height);
             clearWid();
+        }
+    }
+
+    public void setFit(String fit) {
+        synchronized (lock) {
+            if (disposed || this.fit.equals(fit)) return;
+            this.fit = fit;
+            applySurfaceLayout();
         }
     }
 
